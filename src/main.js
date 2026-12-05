@@ -2514,6 +2514,15 @@ async function turnOnPush() {
   count('push_fail', { r });
   return false;
 }
+// Landing for the Telegram bot's "turn on notifications" button (?g=notify).
+// The permission prompt needs a tap, so this shows a sheet with one button.
+function openNotify() {
+  const u = t();
+  count('notify_page', { ios: needsInstall() });
+  if (needsInstall()) { infoSheet(u.notifLabel, u.notifIos); return; }
+  sheet(h('div', { class: 'msg' }, h('h2', { text: u.notifCardTitle }), h('p', { text: u.notifCardText }),
+    h('button', { class: 'btn primary wide big', type: 'button', text: u.notifEnable, onclick: async () => { if (await turnOnPush()) closeSheet(); } })));
+}
 const NOTIF_ASK = 'bitaqa.notifAsk';
 // A card on the home screen until notifications are on (or "not now", asked again after 3 weeks).
 function notifPromo() {
@@ -3410,6 +3419,7 @@ start();
   setTimeout(() => {
     if (g === 'selfbook') openSelfBook();
     else if (g === 'slots') setTimeout(openSlots, 900);
+    else if (g === 'notify') setTimeout(openNotify, 900);
     else if (g === 'life') openLife();
     else if (g === 'wallet') openWallet();
     else if (g === 'case') openCases();
