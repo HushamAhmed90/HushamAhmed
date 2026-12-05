@@ -113,7 +113,7 @@ async function runBatch(token, opts = {}) {
     await saveJob(job);
     if (job.status === 'done' && !opts.noReport) {
       const secs = Math.round((Date.now() - Number(job.started)) / 1000);
-      await tg('sendMessage', { chat_id: job.admin, text: `✅ خلص البث\nوصل: ${job.ok}\nفشل: ${job.fail}\nانشالوا (حاظرين البوت): ${job.gone}\nمرات 429: ${job.r429}\nالمدة: ${secs} ثانية` });
+      await tg('sendMessage', { chat_id: job.admin, text: `✅ خلص الإعلان\n\nوصل لـ: ${job.ok} شخص\nما وصل: ${job.fail}\nحاظرين البوت (انشالوا من القائمة): ${job.gone}\nالمدة: ${secs} ثانية` });
     }
     return { more: job.status === 'running', job };
   } finally {

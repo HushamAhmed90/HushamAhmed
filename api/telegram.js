@@ -176,7 +176,12 @@ async function handle(update, host) {
   }
   const items = data.slots.items;
   const subbed = msg.chat.type === 'private' ? await isSub(chat) : false;
-  const homeKb = (on = subbed) => home(L, on);
+  const isAdm = String(chat) === ADMIN;
+  const homeKb = (on = subbed) => {
+    const k = home(L, on);
+    if (isAdm) k.inline_keyboard.push([{ text: '⚙️ لوحة التحكم (إلك بس)', callback_data: 'adm' }]);
+    return k;
+  };
   const reply = (text, markup) => (cb
     ? tg('editMessageText', { chat_id: chat, message_id: msg.message_id, text, parse_mode: 'HTML', reply_markup: markup, disable_web_page_preview: true })
     : tg('sendMessage', { chat_id: chat, text, parse_mode: 'HTML', reply_markup: markup, disable_web_page_preview: true }));
@@ -191,7 +196,7 @@ async function handle(update, host) {
       tally(d);
       return reply(d === 'sub' ? u().subOk : u().unsubOk, homeKb(d === 'sub'));
     }
-    if (d.startsWith('bc:') && String(chat) === ADMIN) return adminCb(d, chat, msg, reply);
+    if ((d.startsWith('bc:') || d.startsWith('adm')) && isAdm) return adminCb(d, chat, msg, reply);
     if (d === 'all') { tally('all'); return reply(allText(data, L), kb(links(L, 'home'))); }
     if (d.startsWith('c:')) return reply(u().pickService(u()[d.slice(2)]), services(items, d.slice(2), L));
     if (d.startsWith('s:')) {
@@ -204,7 +209,11 @@ async function handle(update, host) {
   }
 
   const text = (msg.text || '').trim();
-  if (String(chat) === ADMIN && /^\/(broadcast|bc|stats|cancel|bctest)\b/.test(text)) return adminCmd(text, chat, reply, host);
+  if (isAdm && /^\/(broadcast|bc|stats|cancel|bctest|admin)\b/.test(text)) return adminCmd(text, chat, reply, host);
+  if (isAdm && text && !text.startsWith('/') && configured() && (await r1('GET', `tg:adm:wait:${chat}`))) {
+    await r1('DEL', `tg:adm:wait:${chat}`);
+    return adminCmd('/broadcast ' + text, chat, reply, host);
+  }
   if (!text || text.startsWith('/start') || text.startsWith('/menu')) return reply(u().hello, homeKb());
   if (text.startsWith('/all')) { tally('all'); return reply(allText(data, L), kb(links(L, 'home'))); }
   if (text.startsWith('/lang')) { L = L === 'Ara' ? 'Kur' : 'Ara'; await setLang(from.id, L); return reply(u().hello, homeKb()); }
@@ -234,17 +243,26 @@ const bcPayload = (text) => ({
 let workUrl = '';
 const kick = () => workUrl && waitUntil(fetch(workUrl, { headers: { 'x-tg-work': SECRET } }).catch(() => {}));
 
+const panelText = '⚙️ <b>لوحة التحكم</b>\nهاي الأزرار تطلعلك انته بس.\n\n📢 <b>إرسال إعلان</b>: رسالة توصل لكل المشتركين بالتنبيهات.\n📊 <b>الإحصائيات</b>: كم مشترك، وشنو الناس تسأل.\n⏹️ <b>إيقاف إعلان</b>: إذا أرسلت إعلان بالغلط وبعده ديوصل.';
+const panelKb = () => kb([[{ text: '📢 إرسال إعلان', callback_data: 'adm:bc' }], [{ text: '📊 الإحصائيات', callback_data: 'adm:st' }, { text: '⏹️ إيقاف إعلان', callback_data: 'adm:stop' }], [{ text: '🔙 القائمة الرئيسية', callback_data: 'home' }]]);
+const backKb = () => kb([[{ text: '🔙 لوحة التحكم', callback_data: 'adm' }]]);
+const NAMES = { all: 'كل المواعيد', unknown: 'أسئلة ما فهمها البوت', sub: 'ضغطوا نبّهني', unsub: 'وكّفوا التنبيهات' };
+async function statsText() {
+  const [subs, flat, job, data] = await Promise.all([r1('SCARD', cast.K.subs), r1('HGETALL', 'tg:asks'), cast.getJob(), content('husham-ahmed.vercel.app').catch(() => null)]);
+  const svc = {}; ((data && data.slots && data.slots.items) || []).forEach((i) => { svc[i.id] = `${i.service.Ara} (${cityOf(i.id) === 'be' ? 'برلين' : 'فرانكفورت'})`; });
+  const rows = [];
+  for (let i = 0; i < (flat || []).length; i += 2) rows.push([flat[i], Number(flat[i + 1])]);
+  rows.sort((a, b) => b[1] - a[1]);
+  const st = { running: '⏳ ديوصل هسه', done: '✅ خلص', cancelled: '⏹️ انوكف' };
+  const jobLine = job ? `\n\n<b>آخر إعلان</b>: ${st[job.status] || job.status}\nوصل لـ ${job.ok} من ${job.total} · فشل ${job.fail} · حاظرين البوت ${job.gone}` : '';
+  return `📊 <b>الإحصائيات</b>\n\n🔔 المشتركين بالتنبيهات: <b>${subs}</b>\n\n<b>شنو الناس تسأل عنه:</b>\n${rows.map(([k, n]) => `• ${esc(NAMES[k] || svc[k] || k)}: ${n}`).join('\n') || 'بعد ماكو أسئلة'}${jobLine}`;
+}
+
 async function adminCmd(text, chat, reply, host) {
   workUrl = `https://${host}/api/telegram?work=1`;
   if (!configured()) return reply('Redis مو مربوط.');
-  if (text.startsWith('/stats')) {
-    const [subs, flat, job] = await Promise.all([r1('SCARD', cast.K.subs), r1('HGETALL', 'tg:asks'), cast.getJob()]);
-    const rows = [];
-    for (let i = 0; i < (flat || []).length; i += 2) rows.push([flat[i], Number(flat[i + 1])]);
-    rows.sort((a, b) => b[1] - a[1]);
-    const jobLine = job ? `\nآخر بث: ${job.status} · ${job.pos}/${job.total} · وصل ${job.ok} · فشل ${job.fail} · انشال ${job.gone}` : '';
-    return reply(`📊 المشتركين بالتنبيهات: ${subs}\n\nشنو الناس تسأل:\n${rows.map(([k, n]) => `• ${esc(k)}: ${n}`).join('\n') || '—'}${jobLine}`);
-  }
+  if (text.startsWith('/admin')) return reply(panelText, panelKb());
+  if (text.startsWith('/stats')) return reply(await statsText(), backKb());
   if (text.startsWith('/cancel')) {
     await r1('HSET', cast.K.job, 'status', 'cancelled');
     return reply('⏹️ وكّفت البث.');
@@ -259,19 +277,31 @@ async function adminCmd(text, chat, reply, host) {
   if (!body) return reply('اكتب: /broadcast ونص الإعلان بعدها.');
   await r1('SET', cast.K.draft(chat), body, 'EX', 3600);
   const n = await r1('SCARD', cast.K.subs);
-  await tg('sendMessage', { chat_id: chat, text: '👀 معاينة: هيچ توصل للناس 👇' });
+  await tg('sendMessage', { chat_id: chat, text: '👀 هيچ راح توصل للناس 👇' });
   await tg('sendMessage', { chat_id: chat, ...bcPayload(body) });
-  return tg('sendMessage', { chat_id: chat, text: `أرسلها لـ ${n} مشترك؟`, reply_markup: kb([[{ text: `✅ أرسل لـ ${n}`, callback_data: 'bc:go' }, { text: '❌ إلغاء', callback_data: 'bc:no' }]]) });
+  return tg('sendMessage', { chat_id: chat, text: `ترسلها لـ ${n} مشترك؟`, reply_markup: kb([[{ text: `✅ إي، أرسلها لـ ${n}`, callback_data: 'bc:go' }], [{ text: '✏️ أكتبها من جديد', callback_data: 'adm:bc' }, { text: '❌ إلغاء', callback_data: 'bc:no' }]]) });
 }
 async function adminCb(d, chat, msg, reply) {
-  if (d === 'bc:no') { await r1('DEL', cast.K.draft(chat)); return reply('❌ انلغى.'); }
+  if (d === 'adm') { await r1('DEL', `tg:adm:wait:${chat}`); return reply(panelText, panelKb()); }
+  if (d === 'adm:st') return reply(await statsText(), backKb());
+  if (d === 'adm:stop') {
+    const job = await cast.getJob();
+    if (!job || job.status !== 'running') return reply('ماكو إعلان ديوصل هسه 👍', backKb());
+    await r1('HSET', cast.K.job, 'status', 'cancelled');
+    return reply(`⏹️ وكّفت الإعلان. وصل لـ ${job.ok} من ${job.total} قبل الإيقاف.`, backKb());
+  }
+  if (d === 'adm:bc') {
+    await r1('SET', `tg:adm:wait:${chat}`, '1', 'EX', 900);
+    return reply('✍️ اكتب نص الإعلان هسه ودزه هنا كرسالة عادية.\nبعدها أطلعلك معاينة، وما ينرسل شي قبل ما تأكد.', kb([[{ text: '❌ إلغاء', callback_data: 'adm' }]]));
+  }
+  if (d === 'bc:no') { await r1('DEL', cast.K.draft(chat)); return reply('❌ انلغى، ما انرسل شي.', backKb()); }
   const body = await r1('GET', cast.K.draft(chat));
   if (!body) return reply('المعاينة انتهت، ارسل /broadcast من جديد.');
   const r = await cast.start({ text: body, admin: chat, payload: bcPayload(body) });
   if (r.error === 'busy') return reply(`⏳ أكو بث شغال (${r.job.pos}/${r.job.total}). انتظره يخلص، أو /cancel.`);
   await r1('DEL', cast.K.draft(chat));
   kick();
-  return reply(`🚀 بدأ البث لـ ${r.total} مشترك. يوصلك تقرير لمن يخلص.`);
+  return reply(`🚀 بدأ الإرسال لـ ${r.total} مشترك. يوصلك تقرير لمن يخلص.`, backKb());
 }
 
 module.exports = async function telegram(req, res) {
@@ -302,8 +332,7 @@ module.exports = async function telegram(req, res) {
       { command: 'all', description: 'كل المواعيد · هەموو ژوانەکان' },
       { command: 'lang', description: 'عربي / کوردی' }] });
     if (ADMIN) await tg('setMyCommands', { scope: { type: 'chat', chat_id: Number(ADMIN) }, commands: [
-      { command: 'start', description: 'القائمة' }, { command: 'broadcast', description: 'إعلان لكل المشتركين' },
-      { command: 'stats', description: 'الإحصائيات' }, { command: 'cancel', description: 'وكّف البث' }, { command: 'bctest', description: 'اختبار الإرسال (لنفسك)' }] });
+      { command: 'start', description: 'القائمة الرئيسية' }, { command: 'admin', description: '⚙️ لوحة التحكم' }] });
     await tg('setMyDescription', { description: 'مواعيد قنصلية فرانكفورت وسفارة برلين، يحدّثها هشام يومياً. مجاني.' });
     return send(res, 200, { ok: true, webhook: hook.ok === true, commands: cmds.ok === true });
   }
