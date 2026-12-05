@@ -158,6 +158,14 @@ function childOf(parent) {
   if (single) v.a02mariage = single[0];
   return v;
 }
+// A brother or sister shares the parents: names, the parents' details and religion.
+// Civil-registry numbers, address and phone are left for the person to fill in.
+function siblingOf(person) {
+  const v = {};
+  copyKeys(person.values, v, ['a06name2', 'a09name3', 'a08name4', 'a11motherName', 'a10motherFatherName',
+    'a27fatherIsLive', 'a26fatherCountry', 'a25fatherBirthLoc', 'a30motherIsLive', 'a29motherCountry', 'a28motherBirthLoc', 'a33religion']);
+  return v;
+}
 function spouseOf(person) {
   const p = person.values;
   const v = {};
@@ -203,6 +211,7 @@ function openFamily() {
     h('p', { class: 'note', text: u.familyNote }),
     h('div', { class: 'fam-list' }, app.forms.map(row)),
     add(u.addChild(name), u.childNote, () => ({ values: childOf(base), extra: { childOf: base.id } }), 'child'),
+    add(u.addSibling(personName(cur.values)), u.siblingNote, () => ({ values: siblingOf(cur), extra: cur.childOf ? { childOf: cur.childOf } : {} }), 'sibling'),
     partnerOf(base) ? null : add(u.addSpouse(name), u.spouseNote, () => ({ values: spouseOf(base), extra: { spouseOf: base.id } }), 'spouse'),
     add(u.addEmpty, null, () => ({ values: {} }), 'empty'),
     h('button', { class: 'btn ghost wide wipe', type: 'button', text: u.wipe, onclick: () => {
