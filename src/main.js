@@ -6,6 +6,7 @@ import { jpegPagePdf, jpegPagesPdf } from './pdf.js';
 import { IV_GROUPS, IV_DATES, IV_REQUIRED, drawIvPage } from './ivisa.js';
 import { MISSIONS, OWN_FORMS, NO_FORM, missionTitle, findMission } from './missions.js';
 import { toLatin, hasArabic } from './translit.js';
+import { guessGender } from './gender.js';
 import { GUIDES, findGuide } from './guides.js';
 import { NATUR, NATUR_SOURCES, QUIZ, INTERVIEW } from './natur.js';
 import { EMERGENCY, EMERGENCY_SOURCE, STATES, upcomingHolidays, PHRASES, drawLetter, LETTER_FIELDS, LETTER_REQUIRED, LETTER_TO, LETTER_FILE, CONTRACTS, EXPLAIN, CONSENT_GROUPS, DATE_KEYS } from './life.js';
@@ -706,7 +707,7 @@ function field(key) {
   if (f.type === 'pick') {
     const txt = app.values[key] ? labelOf(key, app.values[key]) : '';
     control = h('button', { class: 'input pickbtn' + (txt ? '' : ' empty'), id, type: 'button',
-      onclick: () => pick(key, () => { wrap.replaceWith(field(key)); refreshStatus(); }) },
+      onclick: () => pick(key, () => { if (key === 'a01gender') { const cf = currentForm(); if (cf) delete cf.autoG; } wrap.replaceWith(field(key)); refreshStatus(); }) },
       h('span', { text: txt || t().choose }), h('i', { html: ICON.chevron }));
   } else if (f.type === 'date') {
     control = dateSelect(id, app.values[key], (v) => setValue(key, v));
@@ -767,6 +768,19 @@ function setValue(key, v) {
   persist();
   refreshStatus();
   if (key === 'a07name1' || key === 'a06name2') { const b = $('.fambar-who b'); if (b) b.textContent = personName(app.values); }
+  if (key === 'a07name1') autoGender();
+}
+// Fill the gender from a well-known first name, unless the person chose it themselves.
+function autoGender() {
+  const form = currentForm();
+  if (!form || (app.values.a01gender && !form.autoG)) return;
+  const g = guessGender(app.values.a07name1);
+  if ((app.values.a01gender || '') === g) return;
+  if (g) { app.values.a01gender = g; form.autoG = true; } else { delete app.values.a01gender; delete form.autoG; }
+  persist();
+  const old = document.querySelector('.field[data-key="a01gender"]');
+  if (old) old.replaceWith(field('a01gender'));
+  refreshStatus();
 }
 
 function sectionCard(sec, index) {
