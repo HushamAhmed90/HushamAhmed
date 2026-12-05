@@ -5,10 +5,16 @@
 // Env: TELEGRAM_BOT_TOKEN, TELEGRAM_WEBHOOK_SECRET (Telegram sends it back in a header),
 //      TELEGRAM_ADMIN_CHAT_ID (optional, for later broadcasts).
 // One-time setup after the env vars are set: open /api/telegram?setup=<TELEGRAM_WEBHOOK_SECRET>
-const { r1, send, jsonBody, configured } = require('./_lib');
+const lib = require('./_lib');
+const { send, jsonBody, configured } = lib;
+const r1 = (...a) => lib.r1(...a);
+const cast = require('./_tgcast');
+let waitUntil = (p) => p;
+try { ({ waitUntil } = require('@vercel/functions')); } catch (e) { /* local tests */ }
 
 const TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const SECRET = process.env.TELEGRAM_WEBHOOK_SECRET || '';
+const ADMIN = String(process.env.TELEGRAM_ADMIN_CHAT_ID || '');
 const SITE = 'https://husham-ahmed.vercel.app';
 const BOOK = 'https://icass.mofa.gov.iq/';
 
@@ -33,6 +39,10 @@ const T = {
     notices: '📢 إعلانات', allTitle: '📋 كل المواعيد المتاحة',
     foot: 'المعلومات يحدّثها هشام يدوياً من موقع الحجز الرسمي. احجز بنفسك من الموقع الرسمي، والحجز مجاني.',
     err: 'صار خلل بقراءة المواعيد، جرب بعد شوية 🙏',
+    sub: '🔔 نبّهني بالإعلانات', unsub: '🔕 وكّف التنبيهات',
+    subOk: '✅ تمام! أول ما ينزل إعلان مهم (مثل انفتاح الجوازات أو عطلة) يوصلك هنا.',
+    unsubOk: '🔕 وكّفنا التنبيهات. تكدر ترجعها بأي وكت.',
+    bcFoot: 'وصلتك هالرسالة لأنك ضغطت «نبّهني» ببوت هشام للمعاملات.',
   },
   Kur: {
     hello: '👋 بەخێربێیت بۆ بۆتی «هشام للمعاملات».\nدەتوانم پێت بڵێم چ ژوانێک لە کونسوڵخانەی فرانکفۆرت و باڵیۆزخانەی بەرلین بەردەستە.\n\nشارەکە هەڵبژێرە، یان پرسیارەکەت بنووسە وەک: «پاسپۆرتی بەرلین».',
@@ -46,6 +56,10 @@ const T = {
     notices: '📢 ڕاگەیاندنەکان', allTitle: '📋 هەموو ژوانە بەردەستەکان',
     foot: 'زانیارییەکان هشام بە دەست لە ماڵپەڕی فەرمی نوێ دەکاتەوە. خۆت لە ماڵپەڕی فەرمی ژوان بگرە، بێبەرامبەرە.',
     err: 'هەڵەیەک ڕوویدا، دواتر هەوڵ بدەرەوە 🙏',
+    sub: '🔔 ئاگادارم بکەرەوە', unsub: '🔕 ئاگادارکردنەوە ڕابگرە',
+    subOk: '✅ باشە! هەر ڕاگەیاندنێکی گرنگ (وەک کرانەوەی پاسپۆرت یان پشوو) لێرە پێت دەگات.',
+    unsubOk: '🔕 ئاگادارکردنەوە ڕاگیرا. هەر کاتێک دەتوانیت بیگەڕێنیتەوە.',
+    bcFoot: '',
   },
 };
 
@@ -104,8 +118,14 @@ const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
 
 // ---------- keyboards ----------
 const kb = (rows) => ({ inline_keyboard: rows });
-const home = (L) => kb([[{ text: T[L].fr, callback_data: 'c:fr' }, { text: T[L].be, callback_data: 'c:be' }],
-  [{ text: T[L].all, callback_data: 'all' }], [{ text: T[L].lang, callback_data: 'lang' }]]);
+const home = (L, subbed) => kb([[{ text: T[L].fr, callback_data: 'c:fr' }, { text: T[L].be, callback_data: 'c:be' }],
+  [{ text: T[L].all, callback_data: 'all' }],
+  [{ text: subbed ? T[L].unsub : T[L].sub, callback_data: subbed ? 'unsub' : 'sub' }],
+  [{ text: T[L].lang, callback_data: 'lang' }]]);
+async function isSub(chat) {
+  if (!configured()) return false;
+  try { return (await r1('SISMEMBER', cast.K.subs, String(chat))) === 1; } catch (e) { return false; }
+}
 const links = (L, back) => [[{ text: T[L].notif, url: `${SITE}/?g=notify` }],
   [{ text: T[L].app, url: `${SITE}/?g=slots` }, { text: T[L].book, url: BOOK }], [{ text: T[L].back, callback_data: back }]];
 const services = (items, city, L) => kb([...items.filter((i) => cityOf(i.id) === city)
@@ -155,6 +175,8 @@ async function handle(update, host) {
     await tg('sendMessage', { chat_id: chat, text: u().err }); return;
   }
   const items = data.slots.items;
+  const subbed = msg.chat.type === 'private' ? await isSub(chat) : false;
+  const homeKb = (on = subbed) => home(L, on);
   const reply = (text, markup) => (cb
     ? tg('editMessageText', { chat_id: chat, message_id: msg.message_id, text, parse_mode: 'HTML', reply_markup: markup, disable_web_page_preview: true })
     : tg('sendMessage', { chat_id: chat, text, parse_mode: 'HTML', reply_markup: markup, disable_web_page_preview: true }));
@@ -162,13 +184,19 @@ async function handle(update, host) {
   if (cb) {
     tg('answerCallbackQuery', { callback_query_id: cb.id }).catch(() => {});
     const d = cb.data || '';
-    if (d === 'lang') { L = L === 'Ara' ? 'Kur' : 'Ara'; await setLang(from.id, L); return reply(u().hello, home(L)); }
-    if (d === 'home') return reply(u().pickCity, home(L));
+    if (d === 'lang') { L = L === 'Ara' ? 'Kur' : 'Ara'; await setLang(from.id, L); return reply(u().hello, homeKb()); }
+    if (d === 'home') return reply(u().pickCity, homeKb());
+    if (d === 'sub' || d === 'unsub') {
+      if (configured()) await r1(d === 'sub' ? 'SADD' : 'SREM', cast.K.subs, String(chat));
+      tally(d);
+      return reply(d === 'sub' ? u().subOk : u().unsubOk, homeKb(d === 'sub'));
+    }
+    if (d.startsWith('bc:') && String(chat) === ADMIN) return adminCb(d, chat, msg, reply);
     if (d === 'all') { tally('all'); return reply(allText(data, L), kb(links(L, 'home'))); }
     if (d.startsWith('c:')) return reply(u().pickService(u()[d.slice(2)]), services(items, d.slice(2), L));
     if (d.startsWith('s:')) {
       const it = items.find((i) => i.id === d.slice(2));
-      if (!it) return reply(u().pickCity, home(L));
+      if (!it) return reply(u().pickCity, homeKb());
       tally(it.id);
       return reply(card(it, L), kb(links(L, 'c:' + cityOf(it.id))));
     }
@@ -176,9 +204,10 @@ async function handle(update, host) {
   }
 
   const text = (msg.text || '').trim();
-  if (!text || text.startsWith('/start') || text.startsWith('/menu')) return reply(u().hello, home(L));
+  if (String(chat) === ADMIN && /^\/(broadcast|bc|stats|cancel|bctest)\b/.test(text)) return adminCmd(text, chat, reply, host);
+  if (!text || text.startsWith('/start') || text.startsWith('/menu')) return reply(u().hello, homeKb());
   if (text.startsWith('/all')) { tally('all'); return reply(allText(data, L), kb(links(L, 'home'))); }
-  if (text.startsWith('/lang')) { L = L === 'Ara' ? 'Kur' : 'Ara'; await setLang(from.id, L); return reply(u().hello, home(L)); }
+  if (text.startsWith('/lang')) { L = L === 'Ara' ? 'Kur' : 'Ara'; await setLang(from.id, L); return reply(u().hello, homeKb()); }
   const m = match(text, items);
   if (m.ids.length === 1) {
     const it = items.find((i) => i.id === m.ids[0]);
@@ -191,7 +220,58 @@ async function handle(update, host) {
   }
   if (m.city) return reply(u().pickService(u()[m.city]), services(items, m.city, L));
   tally('unknown');
-  return reply(u().notFound, home(L));
+  return reply(u().notFound, homeKb());
+}
+
+// ---------- admin: broadcast, stats ----------
+// Only TELEGRAM_ADMIN_CHAT_ID. /broadcast <text> shows a preview with a confirm button; nothing is
+// sent before the confirm. /cancel stops a running broadcast. /stats shows question counts.
+// /bctest N sends N messages to the admin chat through the same sender, to see real 429 handling.
+const bcPayload = (text) => ({
+  text: `📢 ${esc(text)}\n\n<i>${T.Ara.bcFoot}</i>`, parse_mode: 'HTML', disable_web_page_preview: true,
+  reply_markup: kb([[{ text: T.Ara.app, url: `${SITE}/?g=slots` }, { text: T.Ara.book, url: BOOK }], [{ text: T.Ara.unsub, callback_data: 'unsub' }]]),
+});
+let workUrl = '';
+const kick = () => workUrl && waitUntil(fetch(workUrl, { headers: { 'x-tg-work': SECRET } }).catch(() => {}));
+
+async function adminCmd(text, chat, reply, host) {
+  workUrl = `https://${host}/api/telegram?work=1`;
+  if (!configured()) return reply('Redis مو مربوط.');
+  if (text.startsWith('/stats')) {
+    const [subs, flat, job] = await Promise.all([r1('SCARD', cast.K.subs), r1('HGETALL', 'tg:asks'), cast.getJob()]);
+    const rows = [];
+    for (let i = 0; i < (flat || []).length; i += 2) rows.push([flat[i], Number(flat[i + 1])]);
+    rows.sort((a, b) => b[1] - a[1]);
+    const jobLine = job ? `\nآخر بث: ${job.status} · ${job.pos}/${job.total} · وصل ${job.ok} · فشل ${job.fail} · انشال ${job.gone}` : '';
+    return reply(`📊 المشتركين بالتنبيهات: ${subs}\n\nشنو الناس تسأل:\n${rows.map(([k, n]) => `• ${esc(k)}: ${n}`).join('\n') || '—'}${jobLine}`);
+  }
+  if (text.startsWith('/cancel')) {
+    await r1('HSET', cast.K.job, 'status', 'cancelled');
+    return reply('⏹️ وكّفت البث.');
+  }
+  if (text.startsWith('/bctest')) {
+    const n = Math.min(60, Math.max(1, parseInt(text.split(/\s+/)[1], 10) || 40));
+    const tgx = cast.api(TOKEN); const stats = { r429: 0 }; let ok = 0; const t0 = Date.now();
+    for (let i = 1; i <= n; i++) if ((await cast.sendOne(tgx, chat, { text: `اختبار ${i}/${n}` }, Date.now() + 50000, stats)) === 'ok') ok++;
+    return reply(`🧪 اختبار: وصل ${ok}/${n} · مرات 429: ${stats.r429} · ${Math.round((Date.now() - t0) / 1000)} ثانية`);
+  }
+  const body = text.replace(/^\/(broadcast|bc)(@\w+)?\s*/, '').trim();
+  if (!body) return reply('اكتب: /broadcast ونص الإعلان بعدها.');
+  await r1('SET', cast.K.draft(chat), body, 'EX', 3600);
+  const n = await r1('SCARD', cast.K.subs);
+  await tg('sendMessage', { chat_id: chat, text: '👀 معاينة: هيچ توصل للناس 👇' });
+  await tg('sendMessage', { chat_id: chat, ...bcPayload(body) });
+  return tg('sendMessage', { chat_id: chat, text: `أرسلها لـ ${n} مشترك؟`, reply_markup: kb([[{ text: `✅ أرسل لـ ${n}`, callback_data: 'bc:go' }, { text: '❌ إلغاء', callback_data: 'bc:no' }]]) });
+}
+async function adminCb(d, chat, msg, reply) {
+  if (d === 'bc:no') { await r1('DEL', cast.K.draft(chat)); return reply('❌ انلغى.'); }
+  const body = await r1('GET', cast.K.draft(chat));
+  if (!body) return reply('المعاينة انتهت، ارسل /broadcast من جديد.');
+  const r = await cast.start({ text: body, admin: chat, payload: bcPayload(body) });
+  if (r.error === 'busy') return reply(`⏳ أكو بث شغال (${r.job.pos}/${r.job.total}). انتظره يخلص، أو /cancel.`);
+  await r1('DEL', cast.K.draft(chat));
+  kick();
+  return reply(`🚀 بدأ البث لـ ${r.total} مشترك. يوصلك تقرير لمن يخلص.`);
 }
 
 module.exports = async function telegram(req, res) {
@@ -199,14 +279,31 @@ module.exports = async function telegram(req, res) {
   if (!TOKEN || !SECRET) return send(res, 503, { ok: false, error: 'bot not configured' });
 
   // One-time: register the webhook and the command list.
+  const q0 = new URL(req.url, `https://${host}`).searchParams;
+  // Broadcast worker: started by the previous run (header) or by the Vercel cron (every minute).
+  // It only continues a job the admin already confirmed, and the lock keeps it to one run at a time.
+  if (q0.get('work') === '1') {
+    const fromCron = /vercel-cron/i.test(req.headers['user-agent'] || '');
+    if (!fromCron && req.headers['x-tg-work'] !== SECRET) return send(res, 404, { ok: false });
+    if (!configured()) return send(res, 503, { ok: false });
+    workUrl = `https://${host}/api/telegram?work=1`;
+    const job = await cast.getJob();
+    if (!job || job.status !== 'running') return send(res, 200, { ok: true, idle: true });
+    if (fromCron && Date.now() - Number(job.touched || 0) < 30000) return send(res, 200, { ok: true, busy: true });
+    send(res, 202, { ok: true });
+    return waitUntil(cast.runBatch(TOKEN).then((r) => { if (r.more) kick(); }).catch((e) => console.error('bc', e && e.message)));
+  }
   if (req.method === 'GET') {
-    const q = new URL(req.url, `https://${host}`).searchParams;
+    const q = q0;
     if (q.get('setup') !== SECRET) return send(res, 404, { ok: false });
     const hook = await tg('setWebhook', { url: `https://${host}/api/telegram`, secret_token: SECRET, allowed_updates: ['message', 'callback_query'], drop_pending_updates: true });
     const cmds = await tg('setMyCommands', { commands: [
       { command: 'start', description: 'القائمة الرئيسية · سەرەتا' },
       { command: 'all', description: 'كل المواعيد · هەموو ژوانەکان' },
       { command: 'lang', description: 'عربي / کوردی' }] });
+    if (ADMIN) await tg('setMyCommands', { scope: { type: 'chat', chat_id: Number(ADMIN) }, commands: [
+      { command: 'start', description: 'القائمة' }, { command: 'broadcast', description: 'إعلان لكل المشتركين' },
+      { command: 'stats', description: 'الإحصائيات' }, { command: 'cancel', description: 'وكّف البث' }, { command: 'bctest', description: 'اختبار الإرسال (لنفسك)' }] });
     await tg('setMyDescription', { description: 'مواعيد قنصلية فرانكفورت وسفارة برلين، يحدّثها هشام يومياً. مجاني.' });
     return send(res, 200, { ok: true, webhook: hook.ok === true, commands: cmds.ok === true });
   }
@@ -217,4 +314,4 @@ module.exports = async function telegram(req, res) {
   return send(res, 200, { ok: true }); // always 200, or Telegram keeps retrying
 };
 
-module.exports._test = { match, allText, card };
+module.exports._test = { match, allText, card, bcPayload };

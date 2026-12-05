@@ -118,6 +118,10 @@
     {
       "path": "/api/push?a=cron",
       "schedule": "*/10 * * * *"
+    },
+    {
+      "path": "/api/telegram?work=1",
+      "schedule": "* * * * *"
     }
   ],
   "functions": {
@@ -125,6 +129,9 @@
       "maxDuration": 60
     },
     "api/push.js": {
+      "maxDuration": 60
+    },
+    "api/telegram.js": {
       "maxDuration": 60
     }
   },
