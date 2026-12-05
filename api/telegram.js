@@ -175,6 +175,11 @@ async function handle(update, host) {
     await tg('sendMessage', { chat_id: chat, text: u().err }); return;
   }
   const items = data.slots.items;
+  // Count people without keeping a list: HyperLogLog (all-time, and per day).
+  if (configured()) {
+    const day = today();
+    lib.redis([['PFADD', 'tg:users', String(chat)], ['PFADD', `tg:users:${day}`, String(chat)], ['EXPIRE', `tg:users:${day}`, 60 * 60 * 24 * 40]]).catch(() => {});
+  }
   const subbed = msg.chat.type === 'private' ? await isSub(chat) : false;
   const isAdm = String(chat) === ADMIN;
   const homeKb = (on = subbed) => {
@@ -248,14 +253,16 @@ const panelKb = () => kb([[{ text: '📢 إرسال إعلان', callback_data: 
 const backKb = () => kb([[{ text: '🔙 لوحة التحكم', callback_data: 'adm' }]]);
 const NAMES = { all: 'كل المواعيد', unknown: 'أسئلة ما فهمها البوت', sub: 'ضغطوا نبّهني', unsub: 'وكّفوا التنبيهات' };
 async function statsText() {
-  const [subs, flat, job, data] = await Promise.all([r1('SCARD', cast.K.subs), r1('HGETALL', 'tg:asks'), cast.getJob(), content('husham-ahmed.vercel.app').catch(() => null)]);
+  const d0 = today(); const week = [...Array(7)].map((_, i) => `tg:users:${new Date(Date.parse(d0) - i * 864e5).toISOString().slice(0, 10)}`);
+  const [subs, flat, job, data, users, usersToday, usersWeek] = await Promise.all([r1('SCARD', cast.K.subs), r1('HGETALL', 'tg:asks'), cast.getJob(), content('husham-ahmed.vercel.app').catch(() => null),
+    r1('PFCOUNT', 'tg:users'), r1('PFCOUNT', `tg:users:${d0}`), r1('PFCOUNT', ...week)]);
   const svc = {}; ((data && data.slots && data.slots.items) || []).forEach((i) => { svc[i.id] = `${i.service.Ara} (${cityOf(i.id) === 'be' ? 'برلين' : 'فرانكفورت'})`; });
   const rows = [];
   for (let i = 0; i < (flat || []).length; i += 2) rows.push([flat[i], Number(flat[i + 1])]);
   rows.sort((a, b) => b[1] - a[1]);
   const st = { running: '⏳ ديوصل هسه', done: '✅ خلص', cancelled: '⏹️ انوكف' };
   const jobLine = job ? `\n\n<b>آخر إعلان</b>: ${st[job.status] || job.status}\nوصل لـ ${job.ok} من ${job.total} · فشل ${job.fail} · حاظرين البوت ${job.gone}` : '';
-  return `📊 <b>الإحصائيات</b>\n\n🔔 المشتركين بالتنبيهات: <b>${subs}</b>\n\n<b>شنو الناس تسأل عنه:</b>\n${rows.map(([k, n]) => `• ${esc(NAMES[k] || svc[k] || k)}: ${n}`).join('\n') || 'بعد ماكو أسئلة'}${jobLine}`;
+  return `📊 <b>الإحصائيات</b>\n\n👥 كل اللي استخدموا البوت: <b>${users}</b>\n📅 اليوم: <b>${usersToday}</b> · آخر 7 أيام: <b>${usersWeek}</b>\n🔔 المشتركين بالتنبيهات: <b>${subs}</b>\n\n<b>شنو الناس تسأل عنه:</b>\n${rows.map(([k, n]) => `• ${esc(NAMES[k] || svc[k] || k)}: ${n}`).join('\n') || 'بعد ماكو أسئلة'}${jobLine}`;
 }
 
 async function adminCmd(text, chat, reply, host) {
